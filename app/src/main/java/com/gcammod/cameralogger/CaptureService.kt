@@ -119,9 +119,17 @@ class CaptureService : Service() {
             return
         }
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-            if (!Shizuku.shouldShowRequestPermissionRationale()) {
-                Shizuku.requestPermission(REQUEST_CODE)
+            // Android 11+ needs a foreground UI for the prompt; Shizuku throws if we
+            // ask without one, so the attempt is guarded and retried later.
+            try {
+                if (!Shizuku.shouldShowRequestPermissionRationale()) {
+                    Log.i("requesting Shizuku permission")
+                    Shizuku.requestPermission(REQUEST_CODE)
+                }
+            } catch (t: Throwable) {
+                Log.w("permission prompt needs foreground: ${t.message}")
             }
+            scheduleRetry()
             return
         }
         try {
@@ -212,18 +220,32 @@ class CaptureService : Service() {
 
     private fun startForegroundNotification() {
         val channelId = "cameralogger"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(
-                NotificationChannel(channelId, "Camera logger", NotificationManager.IMPORTANCE_LOW)
-            )
-            val notification = Notification.Builder(this, channelId)
-                .setContentTitle("Camera logger active")
-                .setContentText("Capturing GCam logs through Shizuku")
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setOngoing(true)
-                .build()
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.createNotificationChannel(
+                    NotificationChannel(channelId, "Camera logger", NotificationManager.IMPORTANCE_LOW)
+                )
+                val notification = Notification.Builder(this, channelId)
+                    .setContentTitle("Camera logger active")
+                    .setContentText("Capturing GCam logs through Shizuku")
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setOngoing(true)
+                    .build()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    // Android 14+ requires the explicit FGS type at the call site.
+                    startForeground(
+                        NOTIFICATION_ID, notification,
+                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+            }
+        } catch (t: Throwable) {
+            // A missing notification permission or an FGS policy change must not kill
+            // the process: the capture still works while the app is in the foreground.
+            Log.e("startForeground failed (capture continues)", t)
         }
     }
 
@@ -248,14 +270,29 @@ class CaptureService : Service() {
         private const val MAX_BIND_ATTEMPTS = 15
         private const val WATCH_INTERVAL_MS = 3000L
 
-        fun start(context: Context) {
+        fun start(context: Context, delayMs: Long = 0L) {
             val intent = Intent(context, CaptureService::class.java)
                 .setAction(ACTION_START)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            val launch = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
             }
+            if (delayMs > 0L) {
+                android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(launch, delayMs)
+            } else {
+                runCatching { launch() }.onFailure { Log.e("start failed", it) }
+            }
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, CaptureService::class.java)
+                .setAction(ACTION_STOP)
+            runCatching { context.startService(intent) }
+                .onFailure { Log.e("stop failed", it) }
         }
     }
 }

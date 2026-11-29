@@ -22,7 +22,11 @@
             android:name=".CaptureService"
             android:exported="true"
             android:foregroundServiceType="specialUse"
-            android:stopWithTask="false" />
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Diagnostic log capture for camera debugging" />
+        </service>
 
         <!-- Kept alive by the Shizuku-protected shell process, so the capture survives
              the app being swiped away by the OEM task killer. -->
@@ -30,7 +34,23 @@
             android:name=".WatchdogService"
             android:exported="false"
             android:foregroundServiceType="specialUse"
-            android:stopWithTask="false" />
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Restarts the diagnostic capture after the app is killed" />
+        </service>
+
+        <!-- Broadcast control surface: start, stop and restart without a UI. -->
+        <receiver
+            android:name=".ControlReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.gcammod.cameralogger.action.START" />
+                <action android:name="com.gcammod.cameralogger.action.STOP" />
+                <action android:name="com.gcammod.cameralogger.action.RESTART" />
+            </intent-filter>
+        </receiver>
 
         <!-- LogService is instantiated by Shizuku's privileged process, not by this
              app, so it must NOT be declared as an Android service. -->
