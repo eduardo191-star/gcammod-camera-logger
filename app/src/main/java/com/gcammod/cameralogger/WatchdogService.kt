@@ -3,17 +3,17 @@ package com.gcammod.cameralogger
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import com.hamondev.shevery.api.SheveryPrivilege
 import java.io.File
 
 /**
  * Restarts [CaptureService] if Android stops it (OEM task killers, low-memory
- * pressure). The capture itself runs in Shizuku's shell process, so it survives the
+ * pressure). The capture itself runs in Shevery's shell process, so it survives the
  * app being swiped away; this only makes sure a new capture starts again.
  *
  * A crash-loop guard stops the watchdog from retrying forever when the service keeps
  * dying: after [MAX_RAPID_RESTARTS] attempts inside [WINDOW_MS] it gives up and logs
- * the reason, instead of thrashing the process (which is what made Android mark the
- * uid as a bad process).
+ * the reason, instead of thrashing the process (which made Android mark the uid bad).
  */
 class WatchdogService : Service() {
 
@@ -23,8 +23,8 @@ class WatchdogService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!ShizukuApi.alive()) {
-            Log.w("watchdog: shizuku not running, waiting")
+        if (!SheveryPrivilege.pingBinder()) {
+            Log.w("watchdog: server not running, waiting")
             return START_STICKY
         }
         if (!allowedToRestart()) {
@@ -54,11 +54,6 @@ class WatchdogService : Service() {
         val recent = stamps.filter { now - it < WINDOW_MS } + now
         runCatching { file.writeText(recent.joinToString("\n")) }
         return recent.size <= MAX_RAPID_RESTARTS
-    }
-
-    private object ShizukuApi {
-        fun alive(): Boolean =
-            runCatching { rikka.shizuku.Shizuku.pingBinder() }.getOrDefault(false)
     }
 
     private companion object {

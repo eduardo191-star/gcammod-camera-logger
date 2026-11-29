@@ -5,7 +5,8 @@ plugins {
 
 android {
     namespace = "com.gcammod.cameralogger"
-    compileSdk = 35
+    // Shevery's AAR is built against API 36, so this must match its minCompileSdk.
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.gcammod.cameralogger"
@@ -59,6 +60,8 @@ android {
 }
 
 dependencies {
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
+    // Shevery native privilege API. It also embeds the legacy rikka.shizuku.* classes,
+    // so no separate Shizuku dependency is needed.
+    implementation("com.hamondev.shevery.api:api:14.6.4")
+    implementation("com.hamondev.shevery.api:provider:14.6.4")
 }

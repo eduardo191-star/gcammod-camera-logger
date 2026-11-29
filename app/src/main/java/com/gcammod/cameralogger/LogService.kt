@@ -11,19 +11,23 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Runs inside a process owned by Shizuku (uid 2000 "shell" or uid 0 root), so it can
+ * Runs inside a process owned by Shevery (uid 2000 "shell" or uid 0 root), so it can
  * read every diagnostic source on the device: the full logcat ring (all buffers),
  * the kernel ring (dmesg), dropbox entries, ANR traces, tombstones and dumpsys.
+ *
+ * Instantiated by Shevery as a UserService, not as an Android Service.
  *
  * Layout under the target directory:
  *
  *   logcat.txt            continuous, unfiltered, every buffer
+ *   events.txt            camera foreground/background transitions
+ *   shot_<time>.png       screenshot taken each time the camera comes to the front
  *   snapshot_<n>/dmesg.txt
  *   snapshot_<n>/dropbox_*.txt
  *   snapshot_<n>/anr_*.txt
  *   snapshot_<n>/tombstone_*.txt
  *   snapshot_<n>/dumpsys_*.txt
- *   snapshot_<n>/ps.txt, meminfo.txt, top.txt
+ *   snapshot_<n>/ps.txt, meminfo.txt
  */
 class LogService : ILogService.Stub() {
 
@@ -121,20 +125,31 @@ class LogService : ILogService.Stub() {
         copyEach(out, "dropbox_", "/data/system/dropbox")
         copyEach(out, "anr_", "/data/anr")
         copyEach(out, "tombstone_", "/data/tombstones")
-        copyEach(out, "log_", "/data/system/usagestats", maxDepth = 1)
+        copyEach(out, "log_", "/data/system/usagestats")
     }
 
-    /** Copies small text files from a privileged directory the shell user can read. */
-    private fun copyEach(dest: File, prefix: String, sourceDir: String, maxDepth: Int = 0) {
-        val listCmd = if (maxDepth == 0) "ls -1 $sourceDir" else "ls -1 $sourceDir"
-        val names = run(listCmd).lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+    /**
+     * Copies small text files from a privileged directory the shell user can read.
+     *
+     * `ls` runs with `-t` so the newest entries win when the directory holds more than
+     * [MAX_FILES_PER_DIR] files, and a name that already starts with the prefix is not
+     * prefixed twice ("tombstone_tombstone_04").
+     */
+    private fun copyEach(dest: File, prefix: String, sourceDir: String) {
+        val names = run("ls -1 -t $sourceDir")
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("ls:") }
+            .toList()
         for (name in names.take(MAX_FILES_PER_DIR)) {
             val src = "$sourceDir/$name"
             val size = run("stat -c %s $src").trim().toIntOrNull() ?: continue
             if (size <= 0 || size > MAX_SINGLE_FILE) continue
             val text = run("cat $src")
             if (text.startsWith("error:")) continue
-            File(dest, prefix + name.replace('/', '_').take(80)).writeText(text)
+            val base = name.replace('/', '_').take(80)
+            val fileName = if (base.startsWith(prefix)) base else prefix + base
+            File(dest, fileName).writeText(text)
         }
     }
 
