@@ -273,12 +273,13 @@ class CaptureService : Service() {
         fun start(context: Context, delayMs: Long = 0L) {
             val intent = Intent(context, CaptureService::class.java)
                 .setAction(ACTION_START)
-            val launch = {
+            val launch: () -> Unit = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
                 }
+                Unit
             }
             if (delayMs > 0L) {
                 android.os.Handler(android.os.Looper.getMainLooper())
