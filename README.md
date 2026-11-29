@@ -28,8 +28,8 @@ pulled with `adb pull /sdcard/Download/cameralogger/`.
 4. A new snapshot runs immediately and then every 30 seconds.
 5. `protectTermux()` disables the phantom-process killer and the cached-app
    freezer, so Termux survives being sent to the background. Setup calls are
-   idempotent: re-applying an app-op such as `MANAGE_EXTERNAL_STORAGE` makes
-   Android kill the process, so each value is read before it is written.
+   idempotent: a value that is already in place is never written again, because
+   re-applying an app-op makes Android kill the process.
 
 Output lands in `Download/cameralogger/cam_<timestamp>/` and can be pulled with
 `adb pull /sdcard/Download/cameralogger/`.

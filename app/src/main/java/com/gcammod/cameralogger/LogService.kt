@@ -161,12 +161,12 @@ class LogService : ILogService.Stub() {
     }
 
     /**
-     * Grant a runtime permission or app-op only when it is not already granted.
+     * Grant a runtime permission, app-op or global setting only when it is not
+     * already in place.
      *
-     * Re-applying an app-op such as MANAGE_EXTERNAL_STORAGE makes Android kill the
-     * process ("Killing ... MANAGE_EXTERNAL_STORAGE changed"), so running the setup on
-     * every start turned into a restart loop. [check] prints nothing when the setting
-     * is already in place.
+     * Re-applying an app-op makes Android kill the process (the earlier version set
+     * `MANAGE_EXTERNAL_STORAGE` on every start and restarted forever), so [check] must
+     * print nothing when the value is already correct.
      */
     private fun ensure(what: String, check: String, apply: String) {
         if (run(check).isEmpty()) {
@@ -233,12 +233,9 @@ class LogService : ILogService.Stub() {
         run("pm grant $APP_ID android.permission.POST_NOTIFICATIONS")
         run("pm grant $APP_ID android.permission.READ_MEDIA_IMAGES")
         run("pm grant $APP_ID android.permission.READ_MEDIA_VIDEO")
-        // Changing this app-op kills the app process, so it must only be touched once.
-        ensure(
-            "MANAGE_EXTERNAL_STORAGE",
-            "cmd appops get $APP_ID MANAGE_EXTERNAL_STORAGE | grep -v 'MANAGE_EXTERNAL_STORAGE: allow'",
-            "cmd appops set $APP_ID MANAGE_EXTERNAL_STORAGE allow"
-        )
+        // No MANAGE_EXTERNAL_STORAGE here: the app does not declare it, so the write
+        // never sticks, and every attempt changes the app-op and makes Android kill the
+        // process. The files are written by this service (uid 2000), which needs nothing.
         ensure(
             "package_verifier_enable",
             "test \"\$(settings get global package_verifier_enable)\" = 0 || echo missing",
