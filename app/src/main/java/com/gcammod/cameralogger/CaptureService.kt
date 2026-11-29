@@ -119,17 +119,16 @@ class CaptureService : Service() {
         }
         runCatching {
             service.protectTermux()
-            service.keepAlive()
-            service.start(outputFile().absolutePath)
+            service.start(outputDir().absolutePath)
             Log.i("capture running as uid " + runCatching { Shizuku.getUid() }.getOrDefault(-1))
         }.onFailure { Log.e("capture start failed", it) }
     }
 
-    private fun outputFile(): File {
+    private fun outputDir(): File {
         @Suppress("DEPRECATION")
         val base = Environment.getExternalStorageDirectory()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        return File(base, "Download/cameralogger/cam_$stamp.log")
+        return File(base, "Download/cameralogger/cam_$stamp")
     }
 
     private fun startForegroundNotification() {

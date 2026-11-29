@@ -2,8 +2,8 @@
 package com.gcammod.cameralogger;
 
 interface ILogService {
-    /** Starts capturing logcat to the given absolute file path as the shell user. */
-    void start(String outputPath);
+    /** Starts capturing every diagnostic source into the given directory. */
+    void start(String outputDir);
 
     /** Stops the capture and returns how many bytes were written. */
     long stop();

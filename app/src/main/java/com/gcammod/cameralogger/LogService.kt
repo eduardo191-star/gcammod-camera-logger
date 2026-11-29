@@ -2,66 +2,50 @@ package com.gcammod.cameralogger
 
 import android.os.IBinder
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Runs inside a process owned by Shizuku (uid 2000 "shell" or uid 0 root), so it
- * can read the full logcat buffer and write to shared storage without any
- * app-level permission.
+ * Runs inside a process owned by Shizuku (uid 2000 "shell" or uid 0 root), so it can
+ * read every diagnostic source on the device: the full logcat ring (all buffers),
+ * the kernel ring (dmesg), dropbox entries, ANR traces, tombstones and dumpsys.
+ *
+ * Layout under the target directory:
+ *
+ *   logcat.txt            continuous, unfiltered, every buffer
+ *   snapshot_<n>/dmesg.txt
+ *   snapshot_<n>/dropbox_*.txt
+ *   snapshot_<n>/anr_*.txt
+ *   snapshot_<n>/tombstone_*.txt
+ *   snapshot_<n>/dumpsys_*.txt
+ *   snapshot_<n>/ps.txt, meminfo.txt, top.txt
  */
 class LogService : ILogService.Stub() {
 
     private val running = AtomicBoolean(false)
     private var process: Process? = null
     private var writer: Thread? = null
-    private var output: File? = null
+    private var dir: File? = null
+    private var scheduler: ScheduledExecutorService? = null
 
-    override fun start(outputPath: String) {
+    override fun start(outputDir: String) {
         if (!running.compareAndSet(false, true)) {
             Log.w("capture already running")
             return
         }
-        val file = File(outputPath)
-        file.parentFile?.mkdirs()
-        output = file
+        val base = File(outputDir)
+        base.mkdirs()
+        dir = base
 
         try {
-            val pb = ProcessBuilder(
-                "logcat", "-v", "threadtime", "-T", "1",
-                "-b", "main", "-b", "system", "-b", "crash",
-                // Camera / GCam / media pipeline tags that matter for a failed save.
-                "libgcam:V", "ShotTracker:V", "CAM_Jpe:V", "CAM_fsa:V",
-                "CAM_Shot:V", "MediaProvider:V", "MediaStore:V",
-                "GoogleCamera:V", "AndroidRuntime:E", "*:S"
-            )
-            pb.redirectErrorStream(true)
-            val p = pb.start()
-            process = p
-
-            writer = Thread {
-                try {
-                    p.inputStream.bufferedReader().use { reader ->
-                        file.bufferedWriter().use { out ->
-                            out.write("# cameralogger capture started ${java.util.Date()}\n")
-                            reader.forEachLine { line ->
-                                out.write(line)
-                                out.newLine()
-                                if (file.length() > MAX_BYTES) {
-                                    out.write("# size cap reached, capture stops here\n")
-                                    p.destroy()
-                                    return@forEachLine
-                                }
-                            }
-                        }
-                    }
-                } catch (t: Throwable) {
-                    Log.e("capture reader died", t)
-                } finally {
-                    running.set(false)
-                }
-            }.also { it.isDaemon = true; it.start() }
-
-            Log.i("capture started -> $outputPath")
+            startLogcat(File(base, "logcat.txt"))
+            startSnapshots(base)
+            Log.i("capture started -> $outputDir")
         } catch (t: Throwable) {
             running.set(false)
             Log.e("capture start failed", t)
@@ -69,12 +53,106 @@ class LogService : ILogService.Stub() {
         }
     }
 
+    /**
+     * Continuous, unfiltered capture. `-b all` covers main, system, crash, events,
+     * kernel, radio and any vendor buffer the device exposes.
+     */
+    private fun startLogcat(file: File) {
+        val pb = ProcessBuilder(
+            "logcat", "-v", "threadtime", "-b", "all", "-T", "1"
+        )
+        pb.redirectErrorStream(true)
+        val p = pb.start()
+        process = p
+
+        writer = Thread {
+            try {
+                p.inputStream.bufferedReader().use { reader ->
+                    file.bufferedWriter().use { out ->
+                        out.write("# cameralogger logcat started ${Date()}\n")
+                        reader.forEachLine { line ->
+                            out.write(line)
+                            out.newLine()
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e("logcat reader died", t)
+            } finally {
+                running.set(false)
+            }
+        }.also { it.isDaemon = true; it.start() }
+    }
+
+    /**
+     * Periodic dumps. The first one runs immediately so a capture launched together
+     * with a repro already has the state before it, and a new one every
+     * [SNAPSHOT_INTERVAL_SECONDS] catches whatever accumulates afterwards.
+     */
+    private fun startSnapshots(base: File) {
+        val exec = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "cameralogger-snapshots").apply { isDaemon = true }
+        }
+        scheduler = exec
+        exec.scheduleWithFixedDelay({
+            runCatching { snapshot(base) }.onFailure { Log.e("snapshot failed", it) }
+        }, 0, SNAPSHOT_INTERVAL_SECONDS, TimeUnit.SECONDS)
+    }
+
+    private fun snapshot(base: File) {
+        val n = synchronized(this) { ++snapshotCount }
+        val out = File(base, "snapshot_$n")
+        out.mkdirs()
+        Log.i("snapshot $n -> ${out.absolutePath}")
+
+        write(out, "dmesg.txt", "dmesg -v")
+        write(out, "ps.txt", "ps -A -o USER,PID,PPID,VSZ,RSS,STAT,NAME")
+        write(out, "meminfo.txt", "dumpsys meminfo")
+        write(out, "dropbox.txt", "dumpsys dropbox --print")
+        write(out, "anr_dir.txt", "ls -la /data/anr")
+        write(out, "tombstones.txt", "ls -la /data/tombstones")
+        write(out, "dumpsys_media_camera.txt", "dumpsys media.camera")
+        write(out, "dumpsys_media_audio.txt", "dumpsys media.audio_flinger")
+        write(out, "dumpsys_activity.txt", "dumpsys activity activities")
+        write(out, "dumpsys_package.txt",
+            "dumpsys package com.google.android.GoogleCamera")
+        write(out, "dumpsys_mediaprovider.txt", "dumpsys media.provider")
+
+        copyEach(out, "dropbox_", "/data/system/dropbox")
+        copyEach(out, "anr_", "/data/anr")
+        copyEach(out, "tombstone_", "/data/tombstones")
+        copyEach(out, "log_", "/data/system/usagestats", maxDepth = 1)
+    }
+
+    /** Copies small text files from a privileged directory the shell user can read. */
+    private fun copyEach(dest: File, prefix: String, sourceDir: String, maxDepth: Int = 0) {
+        val listCmd = if (maxDepth == 0) "ls -1 $sourceDir" else "ls -1 $sourceDir"
+        val names = run(listCmd).lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+        for (name in names.take(MAX_FILES_PER_DIR)) {
+            val src = "$sourceDir/$name"
+            val size = run("stat -c %s $src").trim().toIntOrNull() ?: continue
+            if (size <= 0 || size > MAX_SINGLE_FILE) continue
+            val text = run("cat $src")
+            if (text.startsWith("error:")) continue
+            File(dest, prefix + name.replace('/', '_').take(80)).writeText(text)
+        }
+    }
+
+    private fun write(dir: File, name: String, command: String) {
+        val text = run(command)
+        if (text.isNotEmpty() && !text.startsWith("error:")) {
+            File(dir, name).writeText(text)
+        }
+    }
+
     override fun stop(): Long {
         running.set(false)
+        scheduler?.shutdownNow()
+        scheduler = null
         process?.destroy()
         process = null
         writer?.join(2000)
-        val size = output?.length() ?: 0L
+        val size = dir?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
         Log.i("capture stopped, $size bytes")
         return size
     }
@@ -87,33 +165,36 @@ class LogService : ILogService.Stub() {
         val commands = listOf(
             "settings put global settings_enable_monitor_phantom_procs false",
             "device_config put activity_manager max_phantom_processes 2147483647",
-            "settings put global cached_apps_freezer disabled"
+            "settings put global cached_apps_freezer disabled",
+            "dumpsys deviceidle whitelist +com.termux"
         )
-        val result = commands.joinToString("\n") { cmd ->
-            cmd + " -> " + run(cmd)
-        }
-        Log.i("protectTermux:\n$result")
+        Log.i("protectTermux:\n" + commands.joinToString("\n") { "$it -> " + run(it) })
     }
 
-    /** Best-effort keep-alive for the Termux shell session. */
+    /** Grabs an immediate extra snapshot on demand. */
     override fun keepAlive() {
-        Log.i("keepAlive: " + run("dumpsys deviceidle whitelist +com.termux"))
+        dir?.let { runCatching { snapshot(it) } }
     }
 
     override fun exec(command: String): String = run(command)
 
     private fun run(command: String): String = try {
         val p = ProcessBuilder("sh", "-c", command).redirectErrorStream(true).start()
-        val text = p.inputStream.bufferedReader().readText().trim()
+        val text = p.inputStream.bufferedReader().readText()
         p.waitFor()
-        if (text.isEmpty()) "ok" else text
+        text.trim()
     } catch (t: Throwable) {
         "error: ${t.message}"
     }
 
     override fun asBinder(): IBinder = this
 
+    @Volatile
+    private var snapshotCount = 0
+
     private companion object {
-        const val MAX_BYTES = 64L * 1024 * 1024
+        const val SNAPSHOT_INTERVAL_SECONDS = 30L
+        const val MAX_FILES_PER_DIR = 40
+        const val MAX_SINGLE_FILE = 8 * 1024 * 1024
     }
 }

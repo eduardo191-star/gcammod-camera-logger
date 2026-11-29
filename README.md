@@ -13,11 +13,22 @@ pulled with `adb pull /sdcard/Download/cameralogger/`.
 1. The app asks Shizuku for permission (`moe.shizuku.manager.permission.API`).
 2. It binds a Shizuku **UserService** (`LogService`), which runs as uid `2000`
    (`shell`) when Shizuku was started over ADB, or uid `0` (`root`).
-3. That service runs `logcat` for the tags that matter
-   (`libgcam`, `ShotTracker`, `CAM_Jpe`, `MediaProvider`, …) and streams it into
-   a file in shared storage.
-4. `protectTermux()` disables the phantom-process killer and the cached-app
+3. That service records **everything** into a timestamped folder:
+   - `logcat.txt` — continuous, unfiltered, `-b all` (main, system, crash,
+     events, kernel, radio, vendor buffers)
+   - `snapshot_<n>/dmesg.txt` — kernel ring
+   - `snapshot_<n>/dropbox_*.txt` — entries from `/data/system/dropbox`
+   - `snapshot_<n>/anr_*.txt` — ANR traces from `/data/anr`
+   - `snapshot_<n>/tombstone_*.txt` — native crashes from `/data/tombstones`
+   - `snapshot_<n>/dumpsys_*.txt` — `media.camera`, `media.audio_flinger`,
+     `activity`, `package`, `media.provider`, `meminfo`
+   - `snapshot_<n>/ps.txt` — process list
+4. A new snapshot runs immediately and then every 30 seconds.
+5. `protectTermux()` disables the phantom-process killer and the cached-app
    freezer, so Termux survives being sent to the background.
+
+Output lands in `Download/cameralogger/cam_<timestamp>/` and can be pulled with
+`adb pull /sdcard/Download/cameralogger/`.
 
 There is no launcher icon on purpose. Control it from a shell:
 
