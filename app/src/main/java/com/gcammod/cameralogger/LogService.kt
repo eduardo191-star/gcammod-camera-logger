@@ -160,6 +160,22 @@ class LogService : ILogService.Stub() {
         }
     }
 
+    /**
+     * Grant a runtime permission or app-op only when it is not already granted.
+     *
+     * Re-applying an app-op such as MANAGE_EXTERNAL_STORAGE makes Android kill the
+     * process ("Killing ... MANAGE_EXTERNAL_STORAGE changed"), so running the setup on
+     * every start turned into a restart loop. [check] prints nothing when the setting
+     * is already in place.
+     */
+    private fun ensure(what: String, check: String, apply: String) {
+        if (run(check).isEmpty()) {
+            Log.i("$what already set")
+            return
+        }
+        Log.i("$what -> " + run(apply))
+    }
+
     override fun stop(): Long {
         running.set(false)
         scheduler?.shutdownNow()
@@ -177,17 +193,36 @@ class LogService : ILogService.Stub() {
      * background. The phantom process killer is the usual culprit on Android 12+.
      */
     override fun protectTermux() {
-        val commands = listOf(
-            "settings put global settings_enable_monitor_phantom_procs false",
-            "device_config put activity_manager max_phantom_processes 2147483647",
-            "settings put global cached_apps_freezer disabled",
-            "dumpsys deviceidle whitelist +com.termux",
-            "dumpsys deviceidle whitelist +$APP_ID",
-            "cmd appops set $APP_ID RUN_IN_BACKGROUND allow",
-            "cmd appops set $APP_ID RUN_ANY_IN_BACKGROUND allow",
-            "cmd appops set $APP_ID WAKE_LOCK allow"
+        ensure(
+            "phantom proc monitor",
+            "test \"\$(settings get global settings_enable_monitor_phantom_procs)\" = false || echo missing",
+            "settings put global settings_enable_monitor_phantom_procs false"
         )
-        Log.i("protectTermux:\n" + commands.joinToString("\n") { "$it -> " + run(it) })
+        ensure(
+            "max_phantom_processes",
+            "device_config get activity_manager max_phantom_processes | grep -q 2147483647 || echo missing",
+            "device_config put activity_manager max_phantom_processes 2147483647"
+        )
+        ensure(
+            "cached_apps_freezer",
+            "test \"\$(settings get global cached_apps_freezer)\" = disabled || echo missing",
+            "settings put global cached_apps_freezer disabled"
+        )
+        for (pkg in listOf("com.termux", APP_ID)) {
+            ensure(
+                "deviceidle whitelist $pkg",
+                "dumpsys deviceidle whitelist | grep -q \"$pkg,\" || echo missing",
+                "cmd deviceidle whitelist +$pkg"
+            )
+            for (op in listOf("RUN_IN_BACKGROUND", "RUN_ANY_IN_BACKGROUND", "WAKE_LOCK")) {
+                ensure(
+                    "$op $pkg",
+                    "cmd appops get $pkg $op | grep -v 'allow' || echo missing",
+                    "cmd appops set $pkg $op allow"
+                )
+            }
+        }
+        Log.i("protectTermux done")
     }
 
     /**
@@ -195,16 +230,26 @@ class LogService : ILogService.Stub() {
      * needs. A normal app cannot grant itself these; the shell user can.
      */
     override fun selfSetup() {
-        val commands = listOf(
-            "pm grant $APP_ID android.permission.POST_NOTIFICATIONS",
-            "pm grant $APP_ID android.permission.READ_MEDIA_IMAGES",
-            "pm grant $APP_ID android.permission.READ_MEDIA_VIDEO",
-            "cmd appops set $APP_ID MANAGE_EXTERNAL_STORAGE allow",
-            "settings put global package_verifier_enable 0",
-            "cmd deviceidle whitelist +$APP_ID",
-            "cmd appops set $APP_ID FOREGROUND_SERVICE_START_SERVICE allow"
+        run("pm grant $APP_ID android.permission.POST_NOTIFICATIONS")
+        run("pm grant $APP_ID android.permission.READ_MEDIA_IMAGES")
+        run("pm grant $APP_ID android.permission.READ_MEDIA_VIDEO")
+        // Changing this app-op kills the app process, so it must only be touched once.
+        ensure(
+            "MANAGE_EXTERNAL_STORAGE",
+            "cmd appops get $APP_ID MANAGE_EXTERNAL_STORAGE | grep -v 'MANAGE_EXTERNAL_STORAGE: allow'",
+            "cmd appops set $APP_ID MANAGE_EXTERNAL_STORAGE allow"
         )
-        Log.i("selfSetup:\n" + commands.joinToString("\n") { "$it -> " + run(it) })
+        ensure(
+            "package_verifier_enable",
+            "test \"\$(settings get global package_verifier_enable)\" = 0 || echo missing",
+            "settings put global package_verifier_enable 0"
+        )
+        ensure(
+            "deviceidle whitelist",
+            "dumpsys deviceidle whitelist | grep -q \"$APP_ID,\" || echo missing",
+            "cmd deviceidle whitelist +$APP_ID"
+        )
+        Log.i("selfSetup done")
     }
 
     /** Detects whether a camera app currently owns the resumed activity. */
