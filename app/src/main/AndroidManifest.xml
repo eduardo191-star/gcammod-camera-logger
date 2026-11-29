@@ -15,6 +15,21 @@
         android:label="@string/app_name"
         android:supportsRtl="true">
 
+        <!-- Invisible launcher: only clears the package "stopped" state and starts the
+             capture, then finishes. Needed because Android blocks broadcasts/services
+             after a force-stop until an activity has been launched once. -->
+        <activity
+            android:name=".HeadlessActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <!-- No launcher activity on purpose: this app is headless. Control it with
              `adb shell am start-foreground-service -n com.gcammod.cameralogger/.CaptureService`. -->
 
