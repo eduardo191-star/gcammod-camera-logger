@@ -28,6 +28,8 @@ class CaptureService : Service() {
     private var logService: ILogService? = null
     private var bound = false
     private var pendingStart = false
+    private var bindAttempts = 0
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     private val args: Shizuku.UserServiceArgs
         get() = Shizuku.UserServiceArgs(
@@ -68,7 +70,11 @@ class CaptureService : Service() {
         super.onCreate()
         startForegroundNotification()
         Shizuku.addRequestPermissionResultListener(permissionListener)
-        Shizuku.addBinderReceivedListenerSticky { bindLogService() }
+        Shizuku.addBinderReceivedListenerSticky {
+            // This callback may run before the client is attached, so it only
+            // schedules a bind; bindLogService never throws.
+            runCatching { bindLogService() }.onFailure { Log.e("binder listener", it) }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -102,7 +108,12 @@ class CaptureService : Service() {
             return
         }
         if (!Shizuku.pingBinder()) {
-            Log.w("shizuku binder not available yet")
+            Log.w("shizuku binder not available yet, retrying")
+            scheduleRetry()
+            return
+        }
+        if (Shizuku.isPreV11()) {
+            Log.e("Shizuku older than v11 is not supported")
             return
         }
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
@@ -111,8 +122,25 @@ class CaptureService : Service() {
             }
             return
         }
-        runCatching { Shizuku.bindUserService(args, connection) }
-            .onFailure { Log.e("bind failed", it) }
+        try {
+            Shizuku.bindUserService(args, connection)
+        } catch (t: Throwable) {
+            // "Not an attached client" means the binder was obtained before the
+            // process registered with Shizuku; a retry after the received listener
+            // has fired succeeds.
+            Log.e("bind failed, retrying", t)
+            scheduleRetry()
+        }
+    }
+
+    /** Retries the bind a few times while Shizuku finishes attaching this client. */
+    private fun scheduleRetry() {
+        if (bindAttempts >= MAX_BIND_ATTEMPTS) {
+            Log.e("giving up after $MAX_BIND_ATTEMPTS bind attempts")
+            return
+        }
+        bindAttempts++
+        mainHandler.postDelayed({ bindLogService() }, 2000L)
     }
 
     private fun beginCapture() {
@@ -169,6 +197,7 @@ class CaptureService : Service() {
         const val ACTION_PROTECT = "com.gcammod.cameralogger.action.PROTECT"
         private const val REQUEST_CODE = 3001
         private const val NOTIFICATION_ID = 42
+        private const val MAX_BIND_ATTEMPTS = 15
 
         fun start(context: Context) {
             val intent = Intent(context, CaptureService::class.java)
