@@ -23,10 +23,8 @@
             android:foregroundServiceType="specialUse"
             android:stopWithTask="false" />
 
-        <service
-            android:name=".LogService"
-            android:exported="false"
-            android:process=":log" />
+        <!-- LogService is instantiated by Shizuku's privileged process, not by this
+             app, so it must NOT be declared as an Android service. -->
 
         <receiver
             android:name=".BootReceiver"
