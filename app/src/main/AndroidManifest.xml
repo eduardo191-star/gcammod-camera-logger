@@ -23,6 +23,14 @@
             android:foregroundServiceType="specialUse"
             android:stopWithTask="false" />
 
+        <!-- Kept alive by the Shizuku-protected shell process, so the capture survives
+             the app being swiped away by the OEM task killer. -->
+        <service
+            android:name=".WatchdogService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false" />
+
         <!-- LogService is instantiated by Shizuku's privileged process, not by this
              app, so it must NOT be declared as an Android service. -->
 

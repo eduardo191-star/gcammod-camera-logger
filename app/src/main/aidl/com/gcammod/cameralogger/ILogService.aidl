@@ -8,11 +8,20 @@ interface ILogService {
     /** Stops the capture and returns how many bytes were written. */
     long stop();
 
-    /** Pushes a phantom-process limit and wake path so Termux survives app switches. */
+    /** Grants this app its own runtime permissions and background exemptions. */
+    void selfSetup();
+
+    /** Keeps Termux alive (phantom-process killer, cached-app freezer, doze). */
     void protectTermux();
 
-    /** Creates the Termux wake lock directory so its shell stays alive. */
-    void keepAlive();
+    /** True while a camera app is the resumed activity. */
+    boolean isCameraForeground();
+
+    /** Writes a PNG screenshot of the current screen to the given path. */
+    void screenshot(String outputPath);
+
+    /** Appends a timestamped event line to the capture's events.txt. */
+    void appendEvent(String text);
 
     /** Runs one privileged shell command and returns its combined output. */
     String exec(String command);

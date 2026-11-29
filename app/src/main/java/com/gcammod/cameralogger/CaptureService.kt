@@ -29,6 +29,8 @@ class CaptureService : Service() {
     private var bound = false
     private var pendingStart = false
     private var bindAttempts = 0
+    private var watching = false
+    private var captureDir: File = File("/storage/emulated/0/Download/cameralogger")
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     private val args: Shizuku.UserServiceArgs
@@ -149,17 +151,63 @@ class CaptureService : Service() {
             return
         }
         runCatching {
+            service.selfSetup()
             service.protectTermux()
             service.start(outputDir().absolutePath)
             Log.i("capture running as uid " + runCatching { Shizuku.getUid() }.getOrDefault(-1))
+            startCameraWatcher()
         }.onFailure { Log.e("capture start failed", it) }
     }
 
+    /**
+     * Polls for the camera becoming the foreground app. On each transition it records
+     * the event and takes a screenshot, so the exact UI state of a failed capture is
+     * preserved next to the log.
+     */
+    private fun startCameraWatcher() {
+        if (watching) return
+        watching = true
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        handler.post(object : Runnable {
+            private var wasForeground = false
+
+            override fun run() {
+                val service = logService
+                if (service == null) {
+                    watching = false
+                    return
+                }
+                val nowForeground = runCatching { service.isCameraForeground() }.getOrDefault(false)
+                if (nowForeground != wasForeground) {
+                    wasForeground = nowForeground
+                    val state = if (nowForeground) "camera_foreground" else "camera_background"
+                    runCatching {
+                        service.appendEvent(state)
+                        if (nowForeground) {
+                            service.screenshot(
+                                File(captureDir, "shot_" + stamp() + ".png").absolutePath
+                            )
+                        }
+                    }
+                }
+                handler.postDelayed(this, WATCH_INTERVAL_MS)
+            }
+        })
+    }
+
+    private fun stamp(): String =
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
     private fun outputDir(): File {
+        val dir = File(captureDirBase(), "cam_" + stamp())
+        captureDir = dir
+        return dir
+    }
+
+    private fun captureDirBase(): File {
         @Suppress("DEPRECATION")
         val base = Environment.getExternalStorageDirectory()
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        return File(base, "Download/cameralogger/cam_$stamp")
+        return File(base, "Download/cameralogger")
     }
 
     private fun startForegroundNotification() {
@@ -198,6 +246,7 @@ class CaptureService : Service() {
         private const val REQUEST_CODE = 3001
         private const val NOTIFICATION_ID = 42
         private const val MAX_BIND_ATTEMPTS = 15
+        private const val WATCH_INTERVAL_MS = 3000L
 
         fun start(context: Context) {
             val intent = Intent(context, CaptureService::class.java)

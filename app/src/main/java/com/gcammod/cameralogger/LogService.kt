@@ -166,9 +166,57 @@ class LogService : ILogService.Stub() {
             "settings put global settings_enable_monitor_phantom_procs false",
             "device_config put activity_manager max_phantom_processes 2147483647",
             "settings put global cached_apps_freezer disabled",
-            "dumpsys deviceidle whitelist +com.termux"
+            "dumpsys deviceidle whitelist +com.termux",
+            "dumpsys deviceidle whitelist +$APP_ID",
+            "cmd appops set $APP_ID RUN_IN_BACKGROUND allow",
+            "cmd appops set $APP_ID RUN_ANY_IN_BACKGROUND allow",
+            "cmd appops set $APP_ID WAKE_LOCK allow"
         )
         Log.i("protectTermux:\n" + commands.joinToString("\n") { "$it -> " + run(it) })
+    }
+
+    /**
+     * Grants the app its own runtime permissions and the background exemptions it
+     * needs. A normal app cannot grant itself these; the shell user can.
+     */
+    override fun selfSetup() {
+        val commands = listOf(
+            "pm grant $APP_ID android.permission.POST_NOTIFICATIONS",
+            "pm grant $APP_ID android.permission.READ_MEDIA_IMAGES",
+            "pm grant $APP_ID android.permission.READ_MEDIA_VIDEO",
+            "cmd appops set $APP_ID MANAGE_EXTERNAL_STORAGE allow",
+            "settings put global package_verifier_enable 0",
+            "cmd deviceidle whitelist +$APP_ID",
+            "cmd appops set $APP_ID FOREGROUND_SERVICE_START_SERVICE allow"
+        )
+        Log.i("selfSetup:\n" + commands.joinToString("\n") { "$it -> " + run(it) })
+    }
+
+    /** Detects whether a camera app currently owns the resumed activity. */
+    override fun isCameraForeground(): Boolean {
+        val top = run("dumpsys activity activities | grep -m1 topResumedActivity")
+        return CAMERA_PACKAGES.any { top.contains(it) }
+    }
+
+    /**
+     * Screenshots the current display. `screencap` writes a PNG as the shell user,
+     * which is the identity this service runs as.
+     */
+    override fun screenshot(outputPath: String) {
+        val file = File(outputPath)
+        file.parentFile?.mkdirs()
+        val result = run("screencap -p ${file.absolutePath}")
+        if (result.startsWith("error:") || !file.exists() || file.length() == 0L) {
+            Log.e("screenshot failed: $result")
+        } else {
+            Log.i("screenshot -> ${file.absolutePath} (${file.length()} bytes)")
+        }
+    }
+
+    override fun appendEvent(text: String) {
+        val base = dir ?: return
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+        runCatching { File(base, "events.txt").appendText("$stamp $text\n") }
     }
 
     /** Grabs an immediate extra snapshot on demand. */
@@ -196,5 +244,11 @@ class LogService : ILogService.Stub() {
         const val SNAPSHOT_INTERVAL_SECONDS = 30L
         const val MAX_FILES_PER_DIR = 40
         const val MAX_SINGLE_FILE = 8 * 1024 * 1024
+        const val APP_ID = "com.gcammod.cameralogger"
+        val CAMERA_PACKAGES = listOf(
+            "com.google.android.GoogleCamera",
+            "org.codeaurora.snapcam",
+            "com.android.camera"
+        )
     }
 }
