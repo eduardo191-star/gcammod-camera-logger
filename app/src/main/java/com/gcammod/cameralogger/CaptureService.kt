@@ -1,0 +1,181 @@
+package com.gcammod.cameralogger
+
+import android.app.Service
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import android.os.IBinder
+import rikka.shizuku.Shizuku
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Headless foreground service: asks Shizuku for shell privilege, binds [LogService]
+ * through Shizuku (so it runs as uid 2000/0) and starts a logcat capture into
+ * Download/cameralogger/.
+ */
+class CaptureService : Service() {
+
+    private var logService: ILogService? = null
+    private var bound = false
+    private var pendingStart = false
+
+    private val args: Shizuku.UserServiceArgs
+        get() = Shizuku.UserServiceArgs(
+            ComponentName(packageName, LogService::class.java.name)
+        )
+            .daemon(false)
+            .processNameSuffix("log")
+            .debuggable(false)
+            .version(1)
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            bound = true
+            logService = binder?.let { ILogService.Stub.asInterface(it) }
+            Log.i("user service connected")
+            if (pendingStart) {
+                pendingStart = false
+                beginCapture()
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            bound = false
+            logService = null
+            Log.w("user service disconnected")
+        }
+    }
+
+    private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, grant ->
+        if (grant == PackageManager.PERMISSION_GRANTED) {
+            bindLogService()
+        } else {
+            Log.e("shizuku permission denied")
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        startForegroundNotification()
+        Shizuku.addRequestPermissionResultListener(permissionListener)
+        Shizuku.addBinderReceivedListenerSticky { bindLogService() }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action ?: ACTION_CAPTURE
+        when (action) {
+            ACTION_START -> {
+                pendingStart = true
+                bindLogService()
+            }
+            ACTION_STOP -> {
+                logService?.let { runCatching { it.stop() } }
+                stopSelf()
+            }
+            ACTION_PROTECT -> {
+                bindLogService()
+            }
+            else -> {
+                pendingStart = true
+                bindLogService()
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun bindLogService() {
+        if (bound) {
+            if (pendingStart) {
+                pendingStart = false
+                beginCapture()
+            }
+            return
+        }
+        if (!Shizuku.pingBinder()) {
+            Log.w("shizuku binder not available yet")
+            return
+        }
+        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            if (!Shizuku.shouldShowRequestPermissionRationale()) {
+                Shizuku.requestPermission(REQUEST_CODE)
+            }
+            return
+        }
+        runCatching { Shizuku.bindUserService(args, connection) }
+            .onFailure { Log.e("bind failed", it) }
+    }
+
+    private fun beginCapture() {
+        val service = logService ?: run {
+            Log.w("no user service yet")
+            return
+        }
+        runCatching {
+            service.protectTermux()
+            service.keepAlive()
+            service.start(outputFile().absolutePath)
+            Log.i("capture running as uid " + runCatching { Shizuku.getUid() }.getOrDefault(-1))
+        }.onFailure { Log.e("capture start failed", it) }
+    }
+
+    private fun outputFile(): File {
+        @Suppress("DEPRECATION")
+        val base = Environment.getExternalStorageDirectory()
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        return File(base, "Download/cameralogger/cam_$stamp.log")
+    }
+
+    private fun startForegroundNotification() {
+        val channelId = "cameralogger"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(
+                NotificationChannel(channelId, "Camera logger", NotificationManager.IMPORTANCE_LOW)
+            )
+            val notification = Notification.Builder(this, channelId)
+                .setContentTitle("Camera logger active")
+                .setContentText("Capturing GCam logs through Shizuku")
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setOngoing(true)
+                .build()
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    override fun onDestroy() {
+        runCatching { Shizuku.removeRequestPermissionResultListener(permissionListener) }
+        if (bound) {
+            runCatching { Shizuku.unbindUserService(args, connection, true) }
+            bound = false
+        }
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_CAPTURE = "com.gcammod.cameralogger.action.START"
+        const val ACTION_START = "com.gcammod.cameralogger.action.START"
+        const val ACTION_STOP = "com.gcammod.cameralogger.action.STOP"
+        const val ACTION_PROTECT = "com.gcammod.cameralogger.action.PROTECT"
+        private const val REQUEST_CODE = 3001
+        private const val NOTIFICATION_ID = 42
+
+        fun start(context: Context) {
+            val intent = Intent(context, CaptureService::class.java)
+                .setAction(ACTION_START)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+    }
+}
