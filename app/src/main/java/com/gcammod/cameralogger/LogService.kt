@@ -219,8 +219,8 @@ class LogService : ILogService.Stub() {
         runCatching { File(base, "events.txt").appendText("$stamp $text\n") }
     }
 
-    /** Grabs an immediate extra snapshot on demand. */
-    override fun keepAlive() {
+    /** Not part of the AIDL surface; kept as an internal helper. */
+    private fun requestSnapshotNow() {
         dir?.let { runCatching { snapshot(it) } }
     }
 
