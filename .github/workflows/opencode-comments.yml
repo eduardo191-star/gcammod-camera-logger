@@ -7,6 +7,17 @@ permissions:
   contents: write
   pull-requests: write
   issues: write
+  checks: write
+  statuses: write
+  deployments: write
+  discussions: write
+  packages: write
+  actions: write
+  attestations: write
+  id-token: write
+  pages: write
+  security-events: write
+  models: read
 
 concurrency:
   group: opencode-${{ github.workflow }}-${{ github.ref }}
@@ -19,7 +30,7 @@ jobs:
       contains(github.event.comment.body, '/oc') ||
       contains(github.event.comment.body, '@bot') ||
       contains(github.event.comment.body, '@opencode') ||
-      contains(github.event.comment.body, 'opencode-actions-bot')
+      contains(github.event.comment.body, 'opencode-actions-bot-new')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
