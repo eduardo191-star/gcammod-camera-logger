@@ -14,8 +14,8 @@ interface ILogService {
     /** Keeps Termux alive (phantom-process killer, cached-app freezer, doze). */
     void protectTermux();
 
-    /** True while a camera app is the resumed activity. */
-    boolean isCameraForeground();
+    /** True while a camera app has a live process (not just a resumed activity). */
+    boolean isCameraRunning();
 
     /** Writes a PNG screenshot of the current screen to the given path. */
     void screenshot(String outputPath);

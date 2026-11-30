@@ -20,8 +20,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Layout under the target directory:
  *
  *   logcat.txt            continuous, unfiltered, every buffer
- *   events.txt            camera foreground/background transitions
- *   shot_<time>.png       screenshot taken each time the camera comes to the front
+ *   events.txt            camera opened/closed transitions
+ *   shot_<time>.png       screenshot taken each time the camera starts
  *   snapshot_<n>/dmesg.txt
  *   snapshot_<n>/dropbox_*.txt
  *   snapshot_<n>/anr_*.txt
@@ -58,12 +58,15 @@ class LogService : ILogService.Stub() {
     }
 
     /**
-     * Continuous, unfiltered capture. `-b all` covers main, system, crash, events,
-     * kernel, radio and any vendor buffer the device exposes.
+     * Continuous, unfiltered capture.
+     *
+     * No `-T` flag: that one prints the last N lines and exits instead of following, so
+     * the previous `-T 1` capture stopped after a single line. Without it, logcat prints
+     * the whole ring buffer and then keeps following.
      */
     private fun startLogcat(file: File) {
         val pb = ProcessBuilder(
-            "logcat", "-v", "threadtime", "-b", "all", "-T", "1"
+            "logcat", "-v", "threadtime", "-b", "all"
         )
         pb.redirectErrorStream(true)
         val p = pb.start()
@@ -116,16 +119,15 @@ class LogService : ILogService.Stub() {
         write(out, "anr_dir.txt", "ls -la /data/anr")
         write(out, "tombstones.txt", "ls -la /data/tombstones")
         write(out, "dumpsys_media_camera.txt", "dumpsys media.camera")
-        write(out, "dumpsys_media_audio.txt", "dumpsys media.audio_flinger")
         write(out, "dumpsys_activity.txt", "dumpsys activity activities")
         write(out, "dumpsys_package.txt",
-            "dumpsys package com.google.android.GoogleCamera")
+            "dumpsys package $CAMERA_PKG")
         write(out, "dumpsys_mediaprovider.txt", "dumpsys media.provider")
+        write(out, "dumpsys_media_store.txt", "dumpsys media.extractor")
 
         copyEach(out, "dropbox_", "/data/system/dropbox")
         copyEach(out, "anr_", "/data/anr")
         copyEach(out, "tombstone_", "/data/tombstones")
-        copyEach(out, "log_", "/data/system/usagestats")
     }
 
     /**
@@ -139,13 +141,13 @@ class LogService : ILogService.Stub() {
         val names = run("ls -1 -t $sourceDir")
             .lineSequence()
             .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("ls:") }
+            .filter { it.isNotEmpty() && !it.startsWith("ls:") && !it.startsWith("error:") }
             .toList()
         for (name in names.take(MAX_FILES_PER_DIR)) {
             val src = "$sourceDir/$name"
-            val size = run("stat -c %s $src").trim().toIntOrNull() ?: continue
+            val size = run("stat -c %s '$src'").trim().toIntOrNull() ?: continue
             if (size <= 0 || size > MAX_SINGLE_FILE) continue
-            val text = run("cat $src")
+            val text = run("cat '$src'")
             if (text.startsWith("error:")) continue
             val base = name.replace('/', '_').take(80)
             val fileName = if (base.startsWith(prefix)) base else prefix + base
@@ -161,15 +163,15 @@ class LogService : ILogService.Stub() {
     }
 
     /**
-     * Grant a runtime permission, app-op or global setting only when it is not
-     * already in place.
+     * Applies a setting only when it is not already in place.
      *
      * Re-applying an app-op makes Android kill the process (the earlier version set
      * `MANAGE_EXTERNAL_STORAGE` on every start and restarted forever), so [check] must
      * print nothing when the value is already correct.
      */
     private fun ensure(what: String, check: String, apply: String) {
-        if (run(check).isEmpty()) {
+        val current = run(check)
+        if (current.isEmpty()) {
             Log.i("$what already set")
             return
         }
@@ -215,9 +217,11 @@ class LogService : ILogService.Stub() {
                 "cmd deviceidle whitelist +$pkg"
             )
             for (op in listOf("RUN_IN_BACKGROUND", "RUN_ANY_IN_BACKGROUND", "WAKE_LOCK")) {
+                // `grep -q allow` prints nothing when the op is already allowed; the
+                // previous `grep -v allow` was inverted and re-applied every payload.
                 ensure(
                     "$op $pkg",
-                    "cmd appops get $pkg $op | grep -v 'allow' || echo missing",
+                    "cmd appops get $pkg $op | grep -q 'allow' || echo missing",
                     "cmd appops set $pkg $op allow"
                 )
             }
@@ -231,11 +235,11 @@ class LogService : ILogService.Stub() {
      */
     override fun selfSetup() {
         run("pm grant $APP_ID android.permission.POST_NOTIFICATIONS")
-        run("pm grant $APP_ID android.permission.READ_MEDIA_IMAGES")
-        run("pm grant $APP_ID android.permission.READ_MEDIA_VIDEO")
-        // No MANAGE_EXTERNAL_STORAGE here: the app does not declare it, so the write
-        // never sticks, and every attempt changes the app-op and makes Android kill the
-        // process. The files are written by this service (uid 2000), which needs nothing.
+        // Only grant what the manifest declares: granting an undeclared permission
+        // fails and, for storage, changes the app-op and kills the process.
+        for (permission in DECLARED_PERMISSIONS) {
+            run("pm grant $APP_ID $permission")
+        }
         ensure(
             "package_verifier_enable",
             "test \"\$(settings get global package_verifier_enable)\" = 0 || echo missing",
@@ -249,10 +253,16 @@ class LogService : ILogService.Stub() {
         Log.i("selfSetup done")
     }
 
-    /** Detects whether a camera app currently owns the resumed activity. */
-    override fun isCameraForeground(): Boolean {
-        val top = run("dumpsys activity activities | grep -m1 topResumedActivity")
-        return CAMERA_PACKAGES.any { top.contains(it) }
+    /**
+     * True while a camera process exists.
+     *
+     * Checking the process rather than the resumed activity is what decides whether a
+     * shot can be in flight: during a permission dialog or a bottom sheet the camera
+     * activity is not the top one, but the process is alive and the capture is running.
+     */
+    override fun isCameraRunning(): Boolean {
+        val ps = run("ps -A -o NAME")
+        return CAMERA_PACKAGES.any { ps.lineSequence().any { line -> line.trim() == it } }
     }
 
     /**
@@ -262,7 +272,7 @@ class LogService : ILogService.Stub() {
     override fun screenshot(outputPath: String) {
         val file = File(outputPath)
         file.parentFile?.mkdirs()
-        val result = run("screencap -p ${file.absolutePath}")
+        val result = run("screencap -p '$outputPath'")
         if (result.startsWith("error:") || !file.exists() || file.length() == 0L) {
             Log.e("screenshot failed: $result")
         } else {
@@ -274,11 +284,6 @@ class LogService : ILogService.Stub() {
         val base = dir ?: return
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         runCatching { File(base, "events.txt").appendText("$stamp $text\n") }
-    }
-
-    /** Not part of the AIDL surface; kept as an internal helper. */
-    private fun requestSnapshotNow() {
-        dir?.let { runCatching { snapshot(it) } }
     }
 
     override fun exec(command: String): String = run(command)
@@ -302,6 +307,12 @@ class LogService : ILogService.Stub() {
         const val MAX_FILES_PER_DIR = 40
         const val MAX_SINGLE_FILE = 8 * 1024 * 1024
         const val APP_ID = "com.gcammod.cameralogger"
+        const val CAMERA_PKG = "com.google.android.GoogleCamera"
+
+        val DECLARED_PERMISSIONS = listOf(
+            "android.permission.POST_NOTIFICATIONS"
+        )
+
         val CAMERA_PACKAGES = listOf(
             "com.google.android.GoogleCamera",
             "org.codeaurora.snapcam",

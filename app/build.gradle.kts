@@ -12,8 +12,8 @@ android {
         applicationId = "com.gcammod.cameralogger"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         buildConfigField("boolean", "HEADLESS", "true")
     }
 
@@ -62,6 +62,10 @@ android {
 dependencies {
     // Shevery native privilege API. It also embeds the legacy rikka.shizuku.* classes,
     // so no separate Shizuku dependency is needed.
-    implementation("com.hamondev.shevery.api:api:14.6.4")
-    implementation("com.hamondev.shevery.api:provider:14.6.4")
+    //
+    // 14.7.0-dev.2 is the newest published build. The stable 14.6.x line predates the
+    // IPC hardening in 14.7 (restricted binder delivery UIDs, callingUid validation), and
+    // the server on this device is 15.0.r1102, which only talks the newer protocol.
+    implementation("com.hamondev.shevery.api:api:14.7.0-dev.2")
+    implementation("com.hamondev.shevery.api:provider:14.7.0-dev.2")
 }

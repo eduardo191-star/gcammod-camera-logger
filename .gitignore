@@ -10,3 +10,6 @@
 local.properties
 *.jks
 *.keystore
+
+# Capture dumps pulled from the device
+cam_*/
